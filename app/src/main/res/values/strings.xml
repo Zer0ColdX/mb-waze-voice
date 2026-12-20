@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">MB Waze Voice</string>
+    <string name="service_desc">Чете предупрежденията за камери и опасности от Waze и ги произнася през Bluetooth HFP на Mercedes COMAND.</string>
+</resources>
