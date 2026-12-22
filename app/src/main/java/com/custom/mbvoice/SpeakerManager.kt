@@ -1,6 +1,9 @@
 package com.custom.mbvoice
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -19,12 +22,33 @@ class SpeakerManager(context: Context) {
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
     private var isSpeaking = false
+    private var pendingText: String? = null
+
+    private val scoReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val state = intent?.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, -1)
+            if (state == AudioManager.SCO_AUDIO_STATE_CONNECTED && pendingText != null) {
+                val textToSpeak = pendingText ?: return
+                pendingText = null
+                // Изчакваме 1.2 сек. след като COMAND отвори линията, за да не изяде първата дума
+                handler.postDelayed({
+                    playTts(textToSpeak)
+                }, 1200)
+            }
+        }
+    }
 
     init {
+        val filter = IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appContext.registerReceiver(scoReceiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            appContext.registerReceiver(scoReceiver, filter)
+        }
+
         tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val bgLocale = Locale("bg", "BG")
-                val res = tts?.setLanguage(bgLocale)
+                val res = tts?.setLanguage(Locale("bg", "BG"))
                 if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                     tts?.setLanguage(Locale.US)
                 }
@@ -47,24 +71,35 @@ class SpeakerManager(context: Context) {
     fun speakThroughCar(text: String) {
         if (!isTtsReady || isSpeaking) return
         isSpeaking = true
+        pendingText = text
 
         openBluetoothHfp()
 
+        // Резервен таймер: ако колата не върне CONNECTED сигнал до 2.5 сек., произнасяме директно
         handler.postDelayed({
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-            tts?.setAudioAttributes(attrs)
+            val fallbackText = pendingText
+            if (fallbackText != null) {
+                pendingText = null
+                playTts(fallbackText)
+            }
+        }, 2500)
+    }
 
-            val params = Bundle()
-            params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_VOICE_CALL)
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "MB_WAZE_ALERT")
+    private fun playTts(text: String) {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        tts?.setAudioAttributes(attrs)
 
-            handler.postDelayed({
-                if (isSpeaking) releaseBluetoothChannel()
-            }, 7000)
-        }, 1600)
+        val params = Bundle()
+        params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_VOICE_CALL)
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "MB_WAZE_ALERT")
+
+        // Аварийно освобождаване на канала след 6 сек., за да не държи музиката намалена
+        handler.postDelayed({
+            if (isSpeaking) releaseBluetoothChannel()
+        }, 6000)
     }
 
     private fun openBluetoothHfp() {
@@ -102,12 +137,17 @@ class SpeakerManager(context: Context) {
                 e.printStackTrace()
             } finally {
                 isSpeaking = false
+                pendingText = null
             }
-        }, 500)
+        }, 400)
     }
 
     fun shutdown() {
+        try {
+            appContext.unregisterReceiver(scoReceiver)
+        } catch (_: Exception) {}
         tts?.stop()
         tts?.shutdown()
     }
 }
+
